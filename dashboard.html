@@ -262,7 +262,7 @@ tr:hover td{background:var(--surface)}
 <div class="toast" id="toast"></div>
 
 <script>
-const SCRIPT_URL='https://script.google.com/macros/s/AKfycbxuqbpt8lEmjxEzZup7cbBzxZSZHl49mdkIqRyYvkYAzzYhL2g66o2qr7nsCFrHRYw8/exec';
+const SCRIPT_URL='https://script.google.com/macros/s/AKfycbyXwbAiAzc7uvZ1SSHcdlfXtbgVxe0TDL81aQ4TBRrPLcRj451sJPByyhEOqK8EWGQC/exec';
 const LU_COLORS={'Paddy':'#1D9E75','Home garden':'#639922','Coconut':'#BA7517','Tea':'#3C3489','Rubber':'#993556','Residential':'#185FA5','Commercial':'#993C1D','Industrial':'#888780','Forest':'#085041','Bare land':'#633806','Water body':'#0C447C','Other':'#5F5E5A'};
 
 function getSavedCollector(){
@@ -337,44 +337,69 @@ function initMap(){
 }
 
 // â”€â”€ LOAD DATA â”€â”€
+// JSONP fetch to avoid CORS
+function fetchJSONP(url){
+  return new Promise((resolve,reject)=>{
+    const cbName='lupd_cb_'+Date.now();
+    const script=document.createElement('script');
+    const t=setTimeout(()=>{if(script.parentNode)script.remove();delete window[cbName];reject(new Error('Timeout'));},12000);
+    window[cbName]=function(data){clearTimeout(t);if(script.parentNode)script.remove();delete window[cbName];resolve(data);};
+    script.onerror=()=>{clearTimeout(t);if(script.parentNode)script.remove();delete window[cbName];reject(new Error('Load error'));};
+    script.src=url+'&callback='+cbName;
+    document.head.appendChild(script);
+  });
+}
+
+function normalizeRec(r){
+  return {
+    id:r.id||'',collector:r.collector||getSavedCollector(),
+    land:r.land||'',dsd:r.dsd||'',gn:r.gn||'',
+    x:parseFloat(r.x)||0,y:parseFloat(r.y)||0,extent:parseFloat(r.extent)||0,
+    ownership:r.ownership||'',existing_lu:r.existing_lu||'',
+    previous_lu:r.previous_lu||'',adjacent_lu:r.adjacent_lu||'',
+    slope:r.slope||'',soil_type:r.soil_type||'',soil_depth:r.soil_depth||'',
+    rockiness:r.rockiness||'',water:r.water||'',drainage:r.drainage||'',
+    accessibility:r.accessibility||'',electricity:r.electricity||'',
+    reason:r.reason||'',remarks:r.remarks||'',
+    suit_agri:r.suit_agri||'',suit_comm:r.suit_comm||'',suit_house:r.suit_house||'',
+    suit_past:r.suit_past||'',suit_indu:r.suit_indu||'',suit_cons:r.suit_cons||'',
+    suit_tour:r.suit_tour||'',suit_other:r.suit_other||'',
+    photo1:r.photo1||'',photo2:r.photo2||'',photo3:r.photo3||'',
+    timestamp:r.timestamp||''
+  };
+}
+
 async function loadData(){
   document.getElementById('lastUpdated').textContent='Loading...';
   const cached=localStorage.getItem('lupd_cached_data');
-  if(cached){try{allData=JSON.parse(cached).map(normalizeLocalRecord);mergeLocalRecords();renderAll();}catch(e){}}
+  if(cached){
+    try{allData=JSON.parse(cached).map(normalizeRec);mergeLocalRecords();mergeLocalPhotos();renderAll();}catch(e){}
+  }
   try{
-    const controller=new AbortController();
-    const timeout=setTimeout(()=>controller.abort(),8000);
-    const res=await fetch(SCRIPT_URL+'?t='+Date.now(),{signal:controller.signal});
-    clearTimeout(timeout);
-    const json=await res.json();
-    allData=json.map(r=>({
-      collector:r.collector||getSavedCollector(),land:r.land||'',dsd:r.dsd||'',gn:r.gn||'',
-      x:parseFloat(r.x)||0,y:parseFloat(r.y)||0,extent:parseFloat(r.extent)||0,
-      ownership:r.ownership||'',existing_lu:r.existing_lu||'',
-      previous_lu:r.previous_lu||'',adjacent_lu:r.adjacent_lu||'',
-      slope:r.slope||'',soil_type:r.soil_type||'',soil_depth:r.soil_depth||'',
-      rockiness:r.rockiness||'',water:r.water||'',drainage:r.drainage||'',
-      accessibility:r.accessibility||'',electricity:r.electricity||'',
-      reason:r.reason||'',remarks:r.remarks||'',
-      suit_agri:r.suit_agri||'',suit_comm:r.suit_comm||'',suit_house:r.suit_house||'',
-      suit_past:r.suit_past||'',suit_indu:r.suit_indu||'',suit_cons:r.suit_cons||'',
-      suit_tour:r.suit_tour||'',suit_other:r.suit_other||'',
-      photo1:r.photo1||'',photo2:r.photo2||'',photo3:r.photo3||'',
-      timestamp:r.timestamp||''
-    }));
+    // Try normal fetch first
+    let json=null;
+    try{
+      const res=await fetch(SCRIPT_URL+'?t='+Date.now());
+      json=await res.json();
+    }catch(fetchErr){
+      // Fallback to JSONP
+      json=await fetchJSONP(SCRIPT_URL+'?t='+Date.now());
+    }
+    if(Array.isArray(json)){allData=json.map(normalizeRec);}
+    else if(json&&Array.isArray(json.data)){allData=json.data.map(normalizeRec);}
     mergeLocalRecords();
-    // Merge photos from localStorage into allData, and create table rows from photo-only records.
     mergeLocalPhotos();
     localStorage.setItem('lupd_cached_data',JSON.stringify(allData));
     localStorage.setItem('lupd_last_sync',new Date().toISOString());
-    document.getElementById('lastUpdated').textContent='Live â€” updated: '+new Date().toLocaleTimeString();
+    document.getElementById('lastUpdated').textContent='Live — updated: '+new Date().toLocaleTimeString();
     renderAll();
   }catch(e){
+    console.log('Load error:',e.message);
     mergeLocalRecords();
     mergeLocalPhotos();
     renderAll();
     const ls=localStorage.getItem('lupd_last_sync');
-    document.getElementById('lastUpdated').textContent='Offline - cached '+(ls?new Date(ls).toLocaleString():'');
+    document.getElementById('lastUpdated').textContent='Cached — '+(ls?new Date(ls).toLocaleString():'not synced yet');
   }
 }
 
